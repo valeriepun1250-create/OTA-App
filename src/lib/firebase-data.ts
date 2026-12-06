@@ -206,6 +206,28 @@ export async function claimAssignment(
   return result.committed;
 }
 
+/** Transfer a live S1 task only if its current assignee is still unchanged. */
+export async function reassignAssignment(
+  date: string,
+  assignmentId: string,
+  fromAssistantId: string,
+  toAssistantId: string,
+  changes: Partial<FirebaseAssignment> = {}
+): Promise<boolean> {
+  await ensureAnonymousAuth();
+  const taskRef = ref(firebaseDb, `${path.assignments(date)}/${assignmentId}`);
+  const result = await runTransaction(taskRef, (current) => {
+    if (
+      !current || current.slot !== "S1" ||
+      current.assistantId !== fromAssistantId ||
+      current.assistantId === toAssistantId ||
+      current.status === "DONE" || current.status === "CANCELLED"
+    ) return;
+    return { ...current, ...changes, assistantId: toAssistantId, status: "PENDING", dispatchedAt: Date.now() };
+  });
+  return result.committed;
+}
+
 export async function setDailyAttendance(
   date: string,
   staffId: string,

@@ -7,6 +7,7 @@ import {
   deleteAssignment,
   readAssignments,
   readStaff,
+  reassignAssignment,
   updateAssignment,
   type FirebaseAssignment,
   type FirebaseStaff,
@@ -14,7 +15,7 @@ import {
 import { ensureAnonymousAuth, firebaseDb } from "./firebase";
 import { dispatchTasksByLocation, computeScore, type PendingTask } from "./allocation";
 import { isAvailableForSlot, SLOT_TO_POOL } from "./attendance";
-import { AttendanceStatus, Role, type S1Specialty } from "@/types/db-enums";
+import { AttendanceStatus, Role, S1_SPECIALTY_OPTIONS, type S1Specialty } from "@/types/db-enums";
 
 const sevenDays = 7 * 24 * 60 * 60 * 1000;
 const RELIEVING_ASSISTANT_NAME = "medical relieving";
@@ -78,7 +79,7 @@ export async function getFirebaseS1Tasks(date: string) {
   const byId = new Map(staff.map((member) => [member.id, member]));
   return rows
     .filter((row) => row.slot === "S1" && row.status !== "CANCELLED")
-    .sort((a, b) => a.createdAt - b.createdAt)
+    .sort((a, b) => Number(!!a.assistantId) - Number(!!b.assistantId) || a.createdAt - b.createdAt)
     .map((row) => {
       const assistant = row.assistantId ? byId.get(row.assistantId) : null;
       return {
@@ -97,7 +98,7 @@ export async function getFirebaseS1Pool(date: string) {
   return staff
     .filter((member) => member.role === Role.ASSISTANT && isOnDuty(member, attendance))
     .map((member) => {
-      const own = assignments.filter((row) => row.slot === "S1" && row.assistantId === member.id && row.status !== "CANCELLED");
+      const own = assignments.filter((row) => row.slot === "S1" && row.assistantId === member.id && row.status !== "CANCELLED" && row.status !== "DONE");
       return {
         id: member.id,
         name: member.name,
@@ -173,6 +174,36 @@ export async function assignFirebaseS1Task(date: string, assignmentId: string, a
   if (!claimed) throw new Error("This task was already assigned by another therapist");
 }
 
+export async function reassignFirebaseS1Task(
+  date: string,
+  assignmentId: string,
+  fromAssistantId: string,
+  toAssistantId: string,
+  fields?: { ward: string; initial: string; hnPrefix: string; therapistName: string; specialty: string; content: string }
+) {
+  const pool = await getFirebaseS1Pool(date);
+  if (!pool.some((member) => member.id === toAssistantId)) throw new Error("Assistant is not on duty for S1");
+  const cleaned = fields ? cleanS1Fields(fields) : null;
+  const moved = await reassignAssignment(date, assignmentId, fromAssistantId, toAssistantId,
+    cleaned ? { ...cleaned, score: computeScore(cleaned.content) } : {});
+  if (!moved) throw new Error("Task changed or is already complete. Refresh and try again.");
+}
+
+export async function assignFirebaseS1Tasks(date: string, assignmentIds: string[], assistantId: string) {
+  const pool = await getFirebaseS1Pool(date);
+  if (!pool.some((member) => member.id === assistantId)) throw new Error("Assistant is not on duty for S1");
+  const results: { assignmentId: string; error: string }[] = [];
+  for (const assignmentId of [...new Set(assignmentIds)]) {
+    try {
+      const claimed = await claimAssignment(date, assignmentId, assistantId);
+      if (!claimed) results.push({ assignmentId, error: "Already assigned or unavailable" });
+    } catch (error) {
+      results.push({ assignmentId, error: error instanceof Error ? error.message : "Assignment failed" });
+    }
+  }
+  return { assigned: [...new Set(assignmentIds)].length - results.length, failures: results };
+}
+
 export async function dispatchFirebaseS1Tasks(date: string) {
   const [tasks, pool] = await Promise.all([getFirebaseS1Tasks(date), getFirebaseS1Pool(date)]);
   const pending: PendingTask[] = tasks.filter((task) => task.isPending).map((task) => ({
@@ -206,6 +237,23 @@ export async function deleteFirebaseS1Task(date: string, assignmentId: string) {
   await deleteAssignment(date, assignmentId);
 }
 
-export async function updateFirebaseS1Content(date: string, assignmentId: string, content: string) {
-  await updateAssignment(date, assignmentId, { content, score: computeScore(content) });
+export async function updateFirebaseS1Task(
+  date: string,
+  assignmentId: string,
+  fields: { ward: string; initial: string; hnPrefix: string; therapistName: string; specialty: string; content: string }
+) {
+  const cleaned = cleanS1Fields(fields);
+  await updateAssignment(date, assignmentId, {
+    ...cleaned,
+    score: computeScore(cleaned.content),
+  });
+}
+
+function cleanS1Fields(fields: { ward: string; initial: string; hnPrefix: string; therapistName: string; specialty: string; content: string }) {
+  const cleaned = Object.fromEntries(
+    Object.entries(fields).map(([key, value]) => [key, value.trim()])
+  ) as typeof fields;
+  if (Object.values(cleaned).some((value) => !value)) throw new Error("All task fields are required");
+  if (!S1_SPECIALTY_OPTIONS.includes(cleaned.specialty as S1Specialty)) throw new Error("Invalid specialty");
+  return cleaned;
 }

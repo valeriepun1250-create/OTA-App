@@ -261,13 +261,13 @@ export const S1_MAX_POINTS = 10;
 // S1 batch task dispatch (dispatchTasksByLocation)
 //
 // Rules:
-// - Heavy tasks (high score) dispatched first to minimize final score variance
-// - Prefer same cluster / adjacent floors (reuse §2.4 four tiers)
-// - Within same tier, lower cumulative score first (load balancing)
+// - Screen the whole batch before dispatch: reserve home-team capacity for its specialty
+// - Keep tasks with the same specialty and ward group together when one assistant can fit them
+// - Then prefer nearby wards and balance points within the 10-point soft ceiling
 //
 // Single function serves:
-//   1) 08:45 batch: dispatch all pending tasks at once
-//   2) Post-08:45 real-time: single task + current assistant state
+//   1) 08:55 batch: dispatch all pending tasks at once
+//   2) Post-08:55 real-time: single task + current assistant state
 // ─────────────────────────────────────────────
 
 export interface PendingTask {
@@ -288,12 +288,12 @@ export interface DispatchCandidate {
 
 /** Normalize a ward to its ward group (room + floor), ignoring bed suffixes. */
 function wardGroupKey(ward: string): string {
-  try {
-    const parsed = parseWard(ward);
-    return `${parsed.room}${parsed.floor}`;
-  } catch {
-    return ward.trim().toUpperCase();
-  }
+  const wardName = ward.trim().split("/")[0].replace(/\s+/g, "").toUpperCase();
+  const letterFirst = wardName.match(/^([A-Z])(\d+)([A-Z]*)$/);
+  if (letterFirst) return `${letterFirst[1]}${Number(letterFirst[2])}${letterFirst[3]}`;
+  const floorFirst = wardName.match(/^(\d+)([A-Z])([A-Z]*)$/);
+  if (floorFirst) return `${floorFirst[2]}${Number(floorFirst[1])}${floorFirst[3]}`;
+  return wardName;
 }
 
 export function dispatchTasksByLocation(
@@ -302,31 +302,70 @@ export function dispatchTasksByLocation(
 ): { taskId: string; assistantId: string }[] {
   if (candidates.length === 0) return [];
 
-  // Local mutable state — reflects cumulative scores after each assignment
+  // Build ward groups before mutating any assistant's score. Process specialties
+  // with an on-duty home team before general/unmatched work, so that other
+  // specialties cannot consume their capacity first.
+  const groups = new Map<string, PendingTask[]>();
+  for (const task of tasks) {
+    const key = `${task.specialty ?? ""}\u0000${wardGroupKey(task.ward)}`;
+    const group = groups.get(key) ?? [];
+    group.push(task);
+    groups.set(key, group);
+  }
+  const preferredRegularTeam = (task: PendingTask) => {
+    const team = S1_SPECIALTY_TEAM[task.specialty as S1Specialty];
+    return team !== "MEDICAL" && candidates.some((c) => !c.isRelieving && c.homeTeam === team)
+      ? team
+      : null;
+  };
+  const sortedGroups = [...groups.values()].sort((a, b) => {
+    const aTeam = preferredRegularTeam(a[0]);
+    const bTeam = preferredRegularTeam(b[0]);
+    if (!!aTeam !== !!bTeam) return aTeam ? -1 : 1;
+    if (aTeam && bTeam && aTeam !== bTeam) return TEAM_ORDER.indexOf(aTeam) - TEAM_ORDER.indexOf(bTeam);
+    if (aTeam === bTeam && aTeam) {
+      // Adjacent ward groups are handled consecutively, allowing proximity to
+      // keep each specialty's work in one cluster and on nearby floors.
+      let aWard: ParsedWard | null = null;
+      let bWard: ParsedWard | null = null;
+      try { aWard = parseWard(a[0].ward); } catch { /* preserve input order */ }
+      try { bWard = parseWard(b[0].ward); } catch { /* preserve input order */ }
+      if (aWard && bWard) {
+        const place = aWard.cluster.localeCompare(bWard.cluster) ||
+          aWard.floor - bWard.floor || aWard.room.localeCompare(bWard.room);
+        if (place) return place;
+      }
+    }
+    return 0;
+  });
+
+  // Local mutable state reflects cumulative scores after each group.
   const score = new Map(candidates.map((c) => [c.id, c.currentScore]));
   const wards = new Map(candidates.map((c) => [c.id, [...c.currentWards]]));
-
-  // High-score tasks first (better total score balance)
-  const sorted = [...tasks].sort((a, b) => b.score - a.score);
   const result: { taskId: string; assistantId: string }[] = [];
 
-  for (const task of sorted) {
+  const chooseAssistant = (
+    task: PendingTask,
+    points: number,
+    availableCandidates: DispatchCandidate[] = candidates
+  ): DispatchCandidate => {
     let target: ParsedWard | null = null;
     try { target = parseWard(task.ward); } catch { /* unparseable → all tier 4 */ }
 
-    const regularCandidates = candidates.filter((candidate) => !candidate.isRelieving);
-    const allRegularAtCeiling =
-      regularCandidates.length === 0 ||
-      regularCandidates.every((candidate) => score.get(candidate.id)! >= S1_MAX_POINTS);
-    const priorityPool = allRegularAtCeiling ? candidates : regularCandidates;
-
-    // Keep each assistant at or below the soft ceiling whenever that is
-    // possible. If every candidate would exceed it, fall back to the normal
-    // specialty → location → accumulated-score ordering so tasks never stall.
-    const withinPointLimit = priorityPool.filter(
-      (candidate) => score.get(candidate.id)! + task.score <= S1_MAX_POINTS
+    const regularCandidates = availableCandidates.filter((candidate) => !candidate.isRelieving);
+    const regularWithRoom = regularCandidates.filter(
+      (candidate) => score.get(candidate.id)! + points <= S1_MAX_POINTS
     );
-    const pool = withinPointLimit.length > 0 ? withinPointLimit : priorityPool;
+    const relievingWithRoom = availableCandidates.filter(
+      (candidate) => candidate.isRelieving && score.get(candidate.id)! + points <= S1_MAX_POINTS
+    );
+    // Reserve the relieving assistant while any regular assistant can take
+    // this task. Once none can, use relieving capacity before exceeding 10.
+    const pool = regularWithRoom.length > 0
+      ? regularWithRoom
+      : relievingWithRoom.length > 0
+        ? relievingWithRoom
+        : regularCandidates.length > 0 ? regularCandidates : availableCandidates;
     const preferredTeam = S1_SPECIALTY_TEAM[task.specialty as S1Specialty];
     const hasPreferredTeamOnDuty = preferredTeam
       ? pool.some((candidate) => candidate.homeTeam === preferredTeam)
@@ -339,7 +378,7 @@ export function dispatchTasksByLocation(
         const hasExactWard = myWards.some((ward) => wardGroupKey(ward) === targetGroup);
         // Keep exact wards together. If no exact ward exists, prefer an
         // assistant with no S1 ward group yet before reusing another ward.
-        const wardGroupRank = hasExactWard ? 0 : myWards.length === 0 ? 1 : 2;
+        const wardGroupRank = hasExactWard ? 0 : tasks.length === 1 && myWards.length === 0 ? 1 : 2;
         let tier: LocationTier = LocationTier.CROSS_CLUSTER;
         if (target && myWards.length > 0) {
           for (const w of myWards) {
@@ -350,21 +389,73 @@ export function dispatchTasksByLocation(
           }
         }
         const specialtyRank = hasPreferredTeamOnDuty && c.homeTeam !== preferredTeam ? 1 : 0;
-        return { id: c.id, tier, score: score.get(c.id)!, specialtyRank, wardGroupRank };
+        return { id: c.id, tier, score: score.get(c.id)!, specialtyRank, wardGroupRank,
+          emptyRank: myWards.length === 0 ? 0 : 1 };
       })
       .sort(
         (a, b) =>
           a.specialtyRank - b.specialtyRank ||
           a.wardGroupRank - b.wardGroupRank ||
           a.tier - b.tier ||
+          a.emptyRank - b.emptyRank ||
           a.score - b.score
       );
 
-    const winner = ranked[0];
-    result.push({ taskId: task.id, assistantId: winner.id });
-    wards.get(winner.id)!.push(task.ward);
-    score.set(winner.id, winner.score + task.score);
+    return ranked.length
+      ? availableCandidates.find((candidate) => candidate.id === ranked[0].id)!
+      : availableCandidates[0];
+  };
+
+  const assign = (task: PendingTask, assistant: DispatchCandidate) => {
+    result.push({ taskId: task.id, assistantId: assistant.id });
+    wards.get(assistant.id)!.push(task.ward);
+    score.set(assistant.id, score.get(assistant.id)! + task.score);
+  };
+
+  const dispatchGroup = (group: PendingTask[]) => {
+    const ordered = [...group].sort((a, b) => b.score - a.score);
+    const totalPoints = ordered.reduce((total, task) => total + task.score, 0);
+    const winner = chooseAssistant(ordered[0], totalPoints);
+    if (score.get(winner.id)! + totalPoints <= S1_MAX_POINTS) {
+      for (const task of ordered) assign(task, winner);
+    } else {
+      for (const task of ordered) assign(task, chooseAssistant(task, task.score));
+    }
+  };
+
+  const overflowGroups: PendingTask[][] = [];
+  const generalGroups: PendingTask[][] = [];
+  for (const group of sortedGroups) {
+    const preferredTeam = preferredRegularTeam(group[0]);
+    if (!preferredTeam) {
+      generalGroups.push(group);
+      continue;
+    }
+    const ordered = [...group].sort((a, b) => b.score - a.score);
+    const homeCandidates = candidates.filter((c) => !c.isRelieving && c.homeTeam === preferredTeam);
+    const totalPoints = ordered.reduce((total, task) => total + task.score, 0);
+    const wholeGroupCandidates = homeCandidates.filter(
+      (candidate) => score.get(candidate.id)! + totalPoints <= S1_MAX_POINTS
+    );
+    if (wholeGroupCandidates.length > 0) {
+      const winner = chooseAssistant(ordered[0], totalPoints, wholeGroupCandidates);
+      for (const task of ordered) assign(task, winner);
+      continue;
+    }
+    const overflow: PendingTask[] = [];
+    for (const task of ordered) {
+      const available = homeCandidates.filter(
+        (candidate) => score.get(candidate.id)! + task.score <= S1_MAX_POINTS
+      );
+      if (available.length > 0) assign(task, chooseAssistant(task, task.score, available));
+      else overflow.push(task);
+    }
+    if (overflow.length > 0) overflowGroups.push(overflow);
   }
+
+  // Other specialties and Medical use only the capacity left after every
+  // home team has received its own work. Unavoidable overflow is last.
+  for (const group of [...generalGroups, ...overflowGroups]) dispatchGroup(group);
 
   return result;
 }

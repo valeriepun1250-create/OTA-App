@@ -11,3 +11,9 @@ export function getTodayInHongKong(): string {
   const day = parts.find((p) => p.type === "day")?.value ?? "01";
   return `${year}-${month}-${day}`;
 }
+
+/** Format an ISO date for display while keeping YYYY-MM-DD for data keys. */
+export function formatDateDDMMYY(date: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
+  return match ? `${match[3]}-${match[2]}-${match[1].slice(-2)}` : date;
+}

@@ -4,10 +4,11 @@ import { Suspense, useEffect, useMemo, useRef, useState, useTransition } from "r
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { S1_SPECIALTY_OPTIONS, TEAM_LABEL, TEAM_ORDER, type TeamCode } from "@/types/db-enums";
-import { dispatchTasksByLocation, S1_MAX_POINTS, type TeamPoolQuota } from "@/lib/allocation";
+import { S1_MAX_POINTS, type TeamPoolQuota } from "@/lib/allocation";
 import { getTodayInHongKong } from "@/lib/date";
 import {
   assignFirebaseS1Task,
+  assignFirebaseS1Tasks,
   cleanupFirebaseS1Tasks,
   createFirebaseS1Task,
   deleteFirebaseS1Task,
@@ -15,7 +16,8 @@ import {
   getFirebaseS1Pool,
   getFirebaseS1Tasks,
   listenToFirebaseS1,
-  updateFirebaseS1Content,
+  reassignFirebaseS1Task,
+  updateFirebaseS1Task,
 } from "@/lib/firebase-s1";
 import {
   getCachedFirebaseAttendancePage,
@@ -171,6 +173,16 @@ function AssignPageContent() {
   const today = getTodayInHongKong();
   const [dateStr, setDateStr] = useState(searchParams.get("date") ?? today);
   const [mode, setMode] = useState<Mode>("S1");
+  const [hongKongTime, setHongKongTime] = useState("");
+
+  useEffect(() => {
+    const updateTime = () => setHongKongTime(new Intl.DateTimeFormat("en-GB", {
+      timeZone: "Asia/Hong_Kong", hour: "2-digit", minute: "2-digit", hour12: false,
+    }).format(new Date()));
+    updateTime();
+    const timer = window.setInterval(updateTime, 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   const [tasks, setTasks] = useState<TaskRow[]>([]);
   const [s1AssignmentPool, setS1AssignmentPool] = useState<S1AssignmentPoolRow[]>([]);
@@ -178,6 +190,8 @@ function AssignPageContent() {
     assistantLeaveLabels(getCachedFirebaseAttendancePage(dateStr)?.assistants ?? [])
   );
   const [lateAssigneeByTask, setLateAssigneeByTask] = useState<Record<string, string>>({});
+  const [selectedTaskIds, setSelectedTaskIds] = useState<string[]>([]);
+  const [bulkAssistantId, setBulkAssistantId] = useState("");
   const [quotas, setQuotas] = useState<{
     am: TeamPoolQuota[];
     pm: TeamPoolQuota[];
@@ -191,7 +205,10 @@ function AssignPageContent() {
 
   const [pending, startTransition] = useTransition();
   const [editingTaskId, setEditingTaskId] = useState<string | null>(null);
-  const [editingContent, setEditingContent] = useState("");
+  const [editingTask, setEditingTask] = useState({
+    ward: "", initial: "", hnPrefix: "", therapistName: "", specialty: "Medical", content: "",
+  });
+  const [editingAssistantId, setEditingAssistantId] = useState("");
   const [isTaskSearchOpen, setIsTaskSearchOpen] = useState(false);
   const [taskSearch, setTaskSearch] = useState("");
   const [taskError, setTaskError] = useState("");
@@ -207,7 +224,11 @@ function AssignPageContent() {
   });
 
   const isS1 = mode === "S1";
+  const batchIsOpen = dateStr < today || (dateStr === today && hongKongTime >= "08:55");
   const pendingCount = tasks.filter((t) => t.isPending).length;
+  const selectedTasks = tasks.filter((task) => task.isPending && selectedTaskIds.includes(task.id));
+  const selectedPoints = selectedTasks.reduce((total, task) => total + task.score, 0);
+  const bulkAssistant = s1AssignmentPool.find((assistant) => assistant.id === bulkAssistantId);
   const taskSearchTerm = taskSearch.trim().toLowerCase();
   const filteredTasks = useMemo(() => {
     if (!taskSearchTerm) return tasks;
@@ -228,26 +249,9 @@ function AssignPageContent() {
       ].some((value) => value?.toLowerCase().includes(taskSearchTerm))
     );
   }, [tasks, taskSearchTerm]);
-  const recommendedAssigneeByTask = useMemo(() => {
-    const plan = dispatchTasksByLocation(
-      tasks
-        .filter((task) => task.isPending)
-        .map((task) => ({
-          id: task.id,
-          ward: task.ward,
-          score: task.score,
-          specialty: task.specialty,
-        })),
-      s1AssignmentPool.map((assistant) => ({
-        id: assistant.id,
-        homeTeam: assistant.team,
-        currentScore: assistant.currentPoints,
-        currentWards: assistant.currentWards,
-        isRelieving: assistant.isRelieving,
-      }))
-    );
-    return Object.fromEntries(plan.map((item) => [item.taskId, item.assistantId]));
-  }, [tasks, s1AssignmentPool]);
+  const visiblePendingTasks = filteredTasks.filter((task) => task.isPending);
+  const allVisiblePendingSelected = visiblePendingTasks.length > 0 &&
+    visiblePendingTasks.every((task) => selectedTaskIds.includes(task.id));
   const isTaskFormComplete =
     !!form.ward.trim() &&
     !!form.initial.trim() &&
@@ -270,6 +274,7 @@ function AssignPageContent() {
       getFirebaseS1Pool(dateStr),
     ]);
     setTasks(list);
+    setSelectedTaskIds((current) => current.filter((id) => list.some((task) => task.id === id && task.isPending)));
     setS1AssignmentPool(pool as S1AssignmentPoolRow[]);
   };
 
@@ -343,6 +348,7 @@ function AssignPageContent() {
   };
 
   const handleBatchDispatch = () => {
+    if (!batchIsOpen) return;
     startTransition(async () => {
         await dispatchFirebaseS1Tasks(dateStr);
       refreshS1();
@@ -350,7 +356,7 @@ function AssignPageContent() {
   };
 
   const handleLateAssign = (task: TaskRow) => {
-    const assistantId = lateAssigneeByTask[task.id] ?? recommendedAssigneeByTask[task.id];
+    const assistantId = lateAssigneeByTask[task.id];
     if (!assistantId) return;
     startTransition(async () => {
       try {
@@ -363,7 +369,26 @@ function AssignPageContent() {
         });
         refreshS1();
       } catch (error) {
-        setTaskError(error instanceof Error ? error.message : "Late assignment failed");
+        setTaskError(error instanceof Error ? error.message : "Direct assignment failed");
+      }
+    });
+  };
+
+  const handleBulkAssign = () => {
+    if (!bulkAssistantId || selectedTasks.length === 0) return;
+    const chosen = [...selectedTasks];
+    startTransition(async () => {
+      try {
+        setTaskError("");
+        const result = await assignFirebaseS1Tasks(dateStr, chosen.map((task) => task.id), bulkAssistantId);
+        setSelectedTaskIds(result.failures.map((failure) => failure.assignmentId));
+        if (result.failures.length > 0) {
+          const failedWards = result.failures.map((failure) => chosen.find((task) => task.id === failure.assignmentId)?.ward ?? failure.assignmentId);
+          setTaskError(`${result.assigned} assigned; ${result.failures.length} could not be assigned (${failedWards.join(", ")}). Refresh and try again.`);
+        }
+        await refreshS1Data();
+      } catch (error) {
+        setTaskError(error instanceof Error ? error.message : "Direct assignment failed");
       }
     });
   };
@@ -376,7 +401,6 @@ function AssignPageContent() {
         await deleteFirebaseS1Task(dateStr, task.id);
         if (editingTaskId === task.id) {
           setEditingTaskId(null);
-          setEditingContent("");
         }
         refreshS1();
       } catch (error) {
@@ -387,18 +411,33 @@ function AssignPageContent() {
 
   const startEditingTask = (task: TaskRow) => {
     setEditingTaskId(task.id);
-    setEditingContent(task.content ?? "");
+    setEditingAssistantId(task.assistantId ?? "");
+    setEditingTask({
+      ward: task.ward,
+      initial: task.initial ?? "",
+      hnPrefix: task.hnPrefix ?? "",
+      therapistName: task.therapistName ?? "",
+      specialty: task.specialty ?? "Medical",
+      content: task.content ?? "",
+    });
   };
 
-  const handleSaveContent = () => {
-    if (!editingTaskId || !editingContent.trim()) return;
+  const isEditingTaskComplete = Object.values(editingTask).every((value) => !!value.trim());
+  const handleSaveTask = () => {
+    if (!editingTaskId || !isEditingTaskComplete) return;
+    const original = tasks.find((task) => task.id === editingTaskId);
+    if (!original) return;
     startTransition(async () => {
       try {
         setTaskError("");
-        await updateFirebaseS1Content(dateStr, editingTaskId, editingContent.trim());
+        if (original.assistantId && editingAssistantId !== original.assistantId) {
+          if (!editingAssistantId) throw new Error("Choose a replacement assistance");
+          await reassignFirebaseS1Task(dateStr, editingTaskId, original.assistantId, editingAssistantId, editingTask);
+        } else {
+          await updateFirebaseS1Task(dateStr, editingTaskId, editingTask);
+        }
         setEditingTaskId(null);
-        setEditingContent("");
-        refreshS1();
+        await refreshS1Data();
       } catch (error) {
         setTaskError(error instanceof Error ? error.message : "Task update failed");
       }
@@ -525,7 +564,7 @@ function AssignPageContent() {
               )}
               <button
                 onClick={handleBatchDispatch}
-                disabled={pending || pendingCount === 0}
+                disabled={pending || pendingCount === 0 || !batchIsOpen}
                 className="btn btn-secondary"
                 title="Run the automatic S1 batch using specialty, location, and point balancing"
               >
@@ -545,6 +584,7 @@ function AssignPageContent() {
             <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
               <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
                 <h2 className="text-lg font-semibold">S1 Tasks · {dateStr}</h2>
+                <span className="text-sm font-medium text-teal-700">Tasks will be distributed at 8:55am</span>
                 <button
                   type="button"
                   onClick={() => {
@@ -584,10 +624,58 @@ function AssignPageContent() {
               </span>
             </div>
 
+            {selectedTasks.length > 0 && <div className="mb-3 flex flex-wrap items-center gap-3 rounded-xl border border-teal-200 bg-teal-50 p-3">
+              <div className="min-w-40 text-sm font-semibold text-teal-900">
+                Direct Assign · {selectedTasks.length} selected · {selectedPoints} pts
+              </div>
+              <label className="flex flex-wrap items-center gap-2 text-sm font-medium text-slate-700">
+                <span className="whitespace-nowrap">Assign selected tasks to</span>
+                <select
+                  value={bulkAssistantId}
+                  onChange={(event) => setBulkAssistantId(event.target.value)}
+                  disabled={pending || s1AssignmentPool.length === 0}
+                  className="input-base mt-0 w-52 max-w-full"
+                >
+                  <option value="">Choose assistance</option>
+                  {s1AssignmentPool.map((assistant) => (
+                    <option key={assistant.id} value={assistant.id}>
+                      {assistant.name} · {assistant.currentPoints} pts
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {bulkAssistant && selectedTasks.length > 0 && (
+                <span className={`text-sm font-medium ${bulkAssistant.currentPoints + selectedPoints > S1_MAX_POINTS ? "text-amber-800" : "text-teal-800"}`}>
+                  After assign: {bulkAssistant.currentPoints + selectedPoints} pts
+                  {bulkAssistant.currentPoints + selectedPoints > S1_MAX_POINTS ? " · over 10" : ""}
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={handleBulkAssign}
+                disabled={pending || selectedTasks.length === 0 || !bulkAssistantId}
+                className="btn btn-primary"
+              >
+                Direct Assign Selected
+              </button>
+            </div>}
+
             <div className="table-wrap">
               <table className="data-table">
                 <thead>
                   <tr>
+                    <th>
+                      <input
+                        type="checkbox"
+                        aria-label="Select all visible pending S1 tasks"
+                        checked={allVisiblePendingSelected}
+                        disabled={pending || visiblePendingTasks.length === 0}
+                        onChange={(event) => setSelectedTaskIds((current) => event.target.checked
+                          ? [...new Set([...current, ...visiblePendingTasks.map((task) => task.id)])]
+                          : current.filter((id) => !visiblePendingTasks.some((task) => task.id === id)))}
+                        className="h-4 w-4 accent-teal-700"
+                      />
+                    </th>
                     <th>Ward</th>
                     <th>Initial</th>
                     <th>HN</th>
@@ -605,17 +693,30 @@ function AssignPageContent() {
                     const isEditing = editingTaskId === t.id;
                     return (
                       <tr key={t.id} className={t.isPending ? "bg-amber-50/50" : ""}>
-                        <td className="font-mono font-semibold">{t.ward}</td>
-                        <td>{t.initial ?? "—"}</td>
-                        <td className="font-mono">{t.hnPrefix ?? "—"}</td>
-                        <td>{t.therapistName ?? "—"}</td>
-                        <td>{t.specialty ?? "Medical"}</td>
+                        <td>
+                          <input
+                            type="checkbox"
+                            aria-label={`Select S1 task at ${t.ward}`}
+                            checked={selectedTaskIds.includes(t.id)}
+                            disabled={pending || !t.isPending}
+                            onChange={(event) => setSelectedTaskIds((current) => event.target.checked
+                              ? [...current, t.id]
+                              : current.filter((id) => id !== t.id))}
+                            className="h-4 w-4 accent-teal-700"
+                          />
+                        </td>
+                        <td className="font-mono font-semibold">{isEditing ? <input aria-label="Ward" value={editingTask.ward} onChange={(e) => setEditingTask((current) => ({ ...current, ward: e.target.value }))} className="input-base min-w-28" /> : t.ward}</td>
+                        <td>{isEditing ? <input aria-label="Initial" value={editingTask.initial} onChange={(e) => setEditingTask((current) => ({ ...current, initial: e.target.value }))} className="input-base min-w-28" /> : t.initial ?? "—"}</td>
+                        <td className="font-mono">{isEditing ? <input aria-label="HN" value={editingTask.hnPrefix} onChange={(e) => setEditingTask((current) => ({ ...current, hnPrefix: e.target.value }))} className="input-base min-w-28" /> : t.hnPrefix ?? "—"}</td>
+                        <td>{isEditing ? <input aria-label="Therapist" value={editingTask.therapistName} onChange={(e) => setEditingTask((current) => ({ ...current, therapistName: e.target.value }))} className="input-base min-w-28" /> : t.therapistName ?? "—"}</td>
+                        <td>{isEditing ? <select aria-label="Specialty" value={editingTask.specialty} onChange={(e) => setEditingTask((current) => ({ ...current, specialty: e.target.value }))} className="input-base min-w-28">{S1_SPECIALTY_OPTIONS.map((specialty) => <option key={specialty} value={specialty}>{specialty}</option>)}</select> : t.specialty ?? "Medical"}</td>
                         <td className="min-w-60">
                           {isEditing ? (
                             <input
                               type="text"
-                              value={editingContent}
-                              onChange={(e) => setEditingContent(e.target.value)}
+                              aria-label="Content"
+                              value={editingTask.content}
+                              onChange={(e) => setEditingTask((current) => ({ ...current, content: e.target.value }))}
                               className="input-base min-w-56"
                             />
                           ) : (
@@ -635,7 +736,7 @@ function AssignPageContent() {
                           {t.isPending ? (
                             <div className="flex min-w-56 flex-col gap-1.5">
                               <select
-                                value={lateAssigneeByTask[t.id] ?? recommendedAssigneeByTask[t.id] ?? ""}
+                                value={lateAssigneeByTask[t.id] ?? ""}
                                 onChange={(event) =>
                                   setLateAssigneeByTask((current) => ({
                                     ...current,
@@ -649,12 +750,10 @@ function AssignPageContent() {
                                 <option value="">No assistant available</option>
                                 {s1AssignmentPool.map((assistant) => {
                                   const wouldExceed = assistant.currentPoints + t.score > S1_MAX_POINTS;
-                                  const isRecommended = recommendedAssigneeByTask[t.id] === assistant.id;
                                   return (
                                     <option key={assistant.id} value={assistant.id}>
                                       {assistant.name} · {assistant.currentPoints} pts
                                       {wouldExceed ? " · over 10" : ""}
-                                      {isRecommended ? " · recommended" : ""}
                                     </option>
                                   );
                                 })}
@@ -662,17 +761,32 @@ function AssignPageContent() {
                               <button
                                 type="button"
                                 onClick={() => handleLateAssign(t)}
-                                disabled={pending || !s1AssignmentPool.length || !(lateAssigneeByTask[t.id] ?? recommendedAssigneeByTask[t.id])}
+                                disabled={pending || !s1AssignmentPool.length || !lateAssigneeByTask[t.id]}
                                 className="btn btn-secondary self-start px-2 py-1 text-xs"
                               >
-                                Late Assign
+                                Direct Assign
                               </button>
                             </div>
+                          ) : isEditing && t.status !== "DONE" ? (
+                            <select
+                              value={editingAssistantId}
+                              onChange={(event) => setEditingAssistantId(event.target.value)}
+                              disabled={pending}
+                              className="input-base mt-0 min-w-48"
+                              aria-label={`Edit assistant for S1 task at ${t.ward}`}
+                            >
+                              {t.assistantId && !s1AssignmentPool.some((assistant) => assistant.id === t.assistantId) && (
+                                <option value={t.assistantId}>{t.assistantName ?? "Current assistance"} · unavailable</option>
+                              )}
+                              {s1AssignmentPool.map((assistant) => (
+                                <option key={assistant.id} value={assistant.id}>
+                                  {assistant.name} · {assistant.currentPoints} pts
+                                  {assistant.id !== t.assistantId && assistant.currentPoints + t.score > S1_MAX_POINTS ? " · over 10" : ""}
+                                </option>
+                              ))}
+                            </select>
                           ) : (
-                            <span>
-                              {t.assistantName}
-                              <span className="ml-1 text-xs text-slate-500">({t.assistantTeam})</span>
-                            </span>
+                            <span>{t.assistantName}<span className="ml-1 text-xs text-slate-500">({t.assistantTeam})</span></span>
                           )}
                         </td>
                         <td>
@@ -683,8 +797,8 @@ function AssignPageContent() {
                             <div className="flex flex-wrap gap-1.5">
                               <button
                                 type="button"
-                                onClick={handleSaveContent}
-                                disabled={pending || !editingContent.trim()}
+                                onClick={handleSaveTask}
+                                disabled={pending || !isEditingTaskComplete}
                                 className="btn btn-primary px-2 py-1 text-xs"
                               >
                                 Save
@@ -693,7 +807,6 @@ function AssignPageContent() {
                                 type="button"
                                 onClick={() => {
                                   setEditingTaskId(null);
-                                  setEditingContent("");
                                 }}
                                 disabled={pending}
                                 className="btn btn-secondary px-2 py-1 text-xs"
@@ -732,7 +845,7 @@ function AssignPageContent() {
 
                   {filteredTasks.length === 0 && !pending && (
                     <tr>
-                      <td colSpan={10} className="py-10 text-center text-sm text-slate-400">
+                      <td colSpan={11} className="py-10 text-center text-sm text-slate-400">
                         {tasks.length === 0 ? "No S1 tasks today" : "No matching S1 tasks"}
                       </td>
                     </tr>

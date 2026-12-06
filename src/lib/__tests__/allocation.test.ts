@@ -580,6 +580,96 @@ describe("computeScore", () => {
 // dispatchTasksByLocation — S1 batch task dispatch
 // ─────────────────────────────────────────────
 describe("dispatchTasksByLocation", () => {
+  it("screens the whole batch so NS wards stay with NS assistants before other work fills their points", () => {
+    const tasks = [
+      ...Array.from({ length: 10 }, (_, i) => ({ id: `medical-${i}`, ward: `E8/${i}`, score: 1, specialty: "Medical" })),
+      ...Array.from({ length: 4 }, (_, i) => ({ id: `ns-${i}`, ward: `G8/${i}`, score: 1, specialty: "NS" })),
+    ];
+    const result = dispatchTasksByLocation(tasks, [
+      { id: "candy", homeTeam: "NS", currentWards: [], currentScore: 0 },
+      { id: "jacky", homeTeam: "ORTHO", currentWards: [], currentScore: 0 },
+    ]);
+    expect(result.filter((row) => row.taskId.startsWith("ns-")).map((row) => row.assistantId))
+      .toEqual(["candy", "candy", "candy", "candy"]);
+  });
+
+  it("keeps the whole matching ward group together when it fits one assistant", () => {
+    const result = dispatchTasksByLocation(
+      [
+        { id: "g8-1", ward: "G8/1", score: 2, specialty: "NS" },
+        { id: "g8-2", ward: "G8/2", score: 1, specialty: "NS" },
+        { id: "g8-3", ward: "G8/3", score: 1, specialty: "NS" },
+      ],
+      [
+        { id: "ns-1", homeTeam: "NS", currentWards: [], currentScore: 0 },
+        { id: "ns-2", homeTeam: "NS", currentWards: [], currentScore: 0 },
+      ]
+    );
+    expect(new Set(result.map((row) => row.assistantId)).size).toBe(1);
+  });
+
+  it("uses an available teammate when one assistant cannot fit a whole ward group", () => {
+    const result = dispatchTasksByLocation(
+      [
+        { id: "g8-1", ward: "G8/1", score: 2, specialty: "NS" },
+        { id: "g8-2", ward: "G8/2", score: 1, specialty: "NS" },
+      ],
+      [
+        { id: "candy", homeTeam: "NS", currentWards: ["G8/9"], currentScore: 8 },
+        { id: "christine", homeTeam: "NS", currentWards: [], currentScore: 0 },
+        { id: "jacky", homeTeam: "ORTHO", currentWards: [], currentScore: 0 },
+      ]
+    );
+    expect(result.map((row) => row.assistantId)).toEqual(["christine", "christine"]);
+  });
+
+  it("reserves every team's capacity before sending specialty overflow elsewhere", () => {
+    const result = dispatchTasksByLocation(
+      [
+        { id: "ns-1", ward: "G8/1", score: 1, specialty: "NS" },
+        { id: "ns-2", ward: "G8/2", score: 1, specialty: "NS" },
+        { id: "ortho", ward: "G9/1", score: 1, specialty: "Ortho" },
+      ],
+      [
+        { id: "ns", homeTeam: "NS", currentWards: [], currentScore: 9 },
+        { id: "ortho", homeTeam: "ORTHO", currentWards: [], currentScore: 9 },
+        { id: "stroke", homeTeam: "STROKE", currentWards: [], currentScore: 0 },
+      ]
+    );
+    expect(Object.fromEntries(result.map((row) => [row.taskId, row.assistantId]))).toEqual({
+      "ns-1": "ns", ortho: "ortho", "ns-2": "stroke",
+    });
+  });
+
+  it("prefers a nearby ward in the same cluster during a batch", () => {
+    const result = dispatchTasksByLocation(
+      [
+        { id: "e8", ward: "E8/1", score: 1, specialty: "NS" },
+        { id: "f8", ward: "F8/1", score: 1, specialty: "NS" },
+      ],
+      [
+        { id: "nearby", homeTeam: "NS", currentWards: [], currentScore: 0 },
+        { id: "empty", homeTeam: "NS", currentWards: [], currentScore: 0 },
+      ]
+    );
+    expect(result.map((row) => row.assistantId)).toEqual(["nearby", "nearby"]);
+  });
+
+  it("keeps G8 and G8s as separate ward groups", () => {
+    const result = dispatchTasksByLocation(
+      [
+        { id: "g8", ward: "G8/1", score: 1, specialty: "NS" },
+        { id: "g8s", ward: "G8s/2", score: 1, specialty: "NS" },
+      ],
+      [
+        { id: "candy", homeTeam: "NS", currentWards: ["G8/9"], currentScore: 9 },
+        { id: "christine", homeTeam: "NS", currentWards: [], currentScore: 0 },
+      ]
+    );
+    expect(Object.fromEntries(result.map((row) => [row.taskId, row.assistantId])))
+      .toEqual({ g8: "candy", g8s: "christine" });
+  });
+
   it("no assistants → empty output", () => {
     expect(dispatchTasksByLocation([{ id: "t1", ward: "3A", score: 1 }], [])).toEqual([]);
   });
@@ -750,6 +840,18 @@ describe("dispatchTasksByLocation", () => {
       ]
     );
     expect(result[0].assistantId).toBe("medical-relieving");
+  });
+
+  it("uses relieving when regular assistants have too little room for a two-point task", () => {
+    const result = dispatchTasksByLocation(
+      [{ id: "moca", ward: "G8s/31", score: 2, specialty: "Stroke" }],
+      [
+        { id: "joanne", homeTeam: "STROKE", currentWards: ["G8s/21"], currentScore: 9 },
+        { id: "hei", homeTeam: "ORTHO", currentWards: [], currentScore: 9 },
+        { id: "relieving", homeTeam: "MEDICAL", currentWards: [], currentScore: 0, isRelieving: true },
+      ]
+    );
+    expect(result).toEqual([{ taskId: "moca", assistantId: "relieving" }]);
   });
 
   it("keeps assigning regular assistants until all of them reach the ceiling", () => {

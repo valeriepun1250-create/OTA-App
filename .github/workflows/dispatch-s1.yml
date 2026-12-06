@@ -1,0 +1,23 @@
+name: Dispatch S1 tasks at 08:55 HKT
+
+on:
+  schedule:
+    # Hong Kong stays at UTC+8 year-round. Every day, 08:55 HKT.
+    - cron: "55 0 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  dispatch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: node --import tsx scripts/dispatch-s1.ts
