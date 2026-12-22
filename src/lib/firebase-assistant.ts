@@ -5,6 +5,7 @@ import { readAssignments, readStaff } from "./firebase-data";
 import { ensureAnonymousAuth, firebaseDb } from "./firebase";
 import { isAvailableForSlot, parseUnavailableSlots } from "./attendance";
 import { AttendanceStatus, type SlotCode, type TeamCode } from "@/types/db-enums";
+import { sortAssistantS1Tasks } from "./assistant-task-order";
 
 const SLOT_TIME: Record<SlotCode, string> = {
   S1: "08:30 – 10:00",
@@ -77,7 +78,9 @@ export async function getFirebaseAssistantSchedule(assistantId: string, date: st
   const [staff, assignments] = await Promise.all([readStaff(), readAssignments(date)]);
   const assistant = staff.find((member) => member.id === assistantId);
   if (!assistant) throw new Error("Assistant not found");
-  const s1Tasks = assignments.filter((row) => row.slot === "S1" && row.assistantId === assistantId);
+  const s1Tasks = sortAssistantS1Tasks(assignments.filter((row) =>
+    row.slot === "S1" && row.assistantId === assistantId
+  ));
   const teamSchedule = assignments
     .filter((row) => row.assistantId === assistantId && row.slot !== "S1" && row.supportTeam)
     .map((row) => ({ team: row.supportTeam as TeamCode, slots: [row.slot], timeRange: SLOT_TIME[row.slot] }));

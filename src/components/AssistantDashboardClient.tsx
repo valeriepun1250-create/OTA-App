@@ -13,6 +13,31 @@ const SLOT_TIME: Record<SlotCode, string> = { S1: "08:30 – 10:00", S2: "10:00 
 const WEEKDAY_LABELS = ["Mon", "Tue", "Wed", "Thu", "Fri"];
 function mondayOf(date: string) { const value = new Date(`${date}T00:00:00.000Z`); value.setUTCDate(value.getUTCDate() - ((value.getUTCDay() + 6) % 7)); return value.toISOString().slice(0, 10); }
 
+type S1Task = Awaited<ReturnType<typeof getFirebaseAssistantSchedule>>["s1Tasks"][number];
+
+function S1TaskCard({ task, date }: { task: S1Task; date: string }) {
+  const finished = task.status === "DONE" || task.status === "CANCELLED";
+  return <li className={`panel ${finished ? "border-slate-200 bg-slate-50" : ""}`}>
+    <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+      <div className="min-w-0 flex-1">
+        <h3 className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-xl font-semibold text-slate-900 sm:text-2xl">
+          <span className="text-teal-800">{task.ward}</span>
+          <span>{task.initial || "Patient name not provided"}</span>
+          {task.hnPrefix && <span className="text-slate-700">HN {task.hnPrefix}</span>}
+        </h3>
+        <div className="mt-3 rounded-xl border border-teal-100 bg-teal-50 px-4 py-3">
+          <div className="whitespace-pre-wrap break-words text-lg font-semibold text-slate-900 sm:text-xl">
+            {task.content || "(Not specified)"}
+          </div>
+        </div>
+        {task.therapistName && <div className="mt-0.5 text-sm text-slate-500">by {task.therapistName}</div>}
+      </div>
+      <AssignmentStatusToggle assignmentId={task.id} date={date} current={task.status} />
+    </div>
+    <TaskNoteField assignmentId={task.id} date={date} initial={task.note} />
+  </li>;
+}
+
 export function AssistantDashboardClient({ assistantId }: { assistantId: string }) {
   const search = useSearchParams();
   const dateStr = search.get("date") ?? getTodayInHongKong();
@@ -27,6 +52,8 @@ export function AssistantDashboardClient({ assistantId }: { assistantId: string 
   if (error) return <section className="panel border-rose-200 bg-rose-50 text-rose-700">{error}</section>;
   if (!data) return <section className="panel text-sm text-slate-500">Connecting to Firebase...</section>;
   const { assistant, s1Tasks, teamSchedule, weekly } = data;
+  const activeS1Tasks = s1Tasks.filter((task) => task.status !== "DONE" && task.status !== "CANCELLED");
+  const finishedS1Tasks = s1Tasks.filter((task) => task.status === "DONE" || task.status === "CANCELLED");
   return <main className="app-shell max-w-5xl">
     <header className="page-hero page-hero-solid sticky top-3 z-10"><div className="flex flex-wrap items-start justify-between gap-3"><div><p className="badge bg-emerald-100 text-emerald-800">Personal Dashboard</p><h1 className="mt-3 text-2xl font-bold sm:text-3xl">{assistant.name}</h1><p className="muted mt-2 text-sm sm:text-base">{assistant.team ? TEAM_LABEL[assistant.team as TeamCode] : "—"} · {formatDateDDMMYY(dateStr)}</p></div><Link href="/assistant" className="btn btn-secondary">← Select Assistant</Link></div></header>
     <section className="mb-6">
@@ -38,27 +65,12 @@ export function AssistantDashboardClient({ assistantId }: { assistantId: string 
         <p className="panel text-center text-base text-slate-500">No S1 tasks today</p>
       ) : (
         <ul className="space-y-3">
-          {s1Tasks.map((task) => (
-            <li key={task.id} className="panel">
-              <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-                <div className="min-w-0 flex-1">
-                  <h3 className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-xl font-semibold text-slate-900 sm:text-2xl">
-                    <span className="text-teal-800">{task.ward}</span>
-                    <span>{task.initial || "Patient name not provided"}</span>
-                    {task.hnPrefix && <span className="text-slate-700">HN {task.hnPrefix}</span>}
-                  </h3>
-                  <div className="mt-3 rounded-xl border border-teal-100 bg-teal-50 px-4 py-3">
-                    <div className="whitespace-pre-wrap break-words text-lg font-semibold text-slate-900 sm:text-xl">
-                      {task.content || "(Not specified)"}
-                    </div>
-                  </div>
-                  {task.therapistName && <div className="mt-0.5 text-sm text-slate-500">by {task.therapistName}</div>}
-                </div>
-                <AssignmentStatusToggle assignmentId={task.id} date={dateStr} current={task.status} />
-              </div>
-              <TaskNoteField assignmentId={task.id} date={dateStr} initial={task.note} />
-            </li>
-          ))}
+          <li className="text-sm font-semibold text-slate-600">To do ({activeS1Tasks.length})</li>
+          {activeS1Tasks.map((task) => <S1TaskCard key={task.id} task={task} date={dateStr} />)}
+          {finishedS1Tasks.length > 0 && <li className="border-t border-slate-200 pt-4 text-sm font-semibold text-slate-500">
+            {finishedS1Tasks.some((task) => task.status === "CANCELLED") ? "Completed / Cancelled" : "Completed"} ({finishedS1Tasks.length})
+          </li>}
+          {finishedS1Tasks.map((task) => <S1TaskCard key={task.id} task={task} date={dateStr} />)}
         </ul>
       )}
     </section>

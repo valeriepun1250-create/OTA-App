@@ -287,7 +287,7 @@ export interface DispatchCandidate {
 }
 
 /** Normalize a ward to its ward group (room + floor), ignoring bed suffixes. */
-function wardGroupKey(ward: string): string {
+export function wardGroupKey(ward: string): string {
   const wardName = ward.trim().split("/")[0].replace(/\s+/g, "").toUpperCase();
   const letterFirst = wardName.match(/^([A-Z])(\d+)([A-Z]*)$/);
   if (letterFirst) return `${letterFirst[1]}${Number(letterFirst[2])}${letterFirst[3]}`;
