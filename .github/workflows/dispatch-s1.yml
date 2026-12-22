@@ -1,13 +1,15 @@
 name: Dispatch S1 tasks at 08:55 HKT
 
 on:
-  schedule:
-    # Hong Kong stays at UTC+8 year-round. Every day, 08:55 HKT.
-    - cron: "55 0 * * *"
+  # Manual recovery only. Firebase Cloud Scheduler handles the daily run.
   workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: dispatch-s1
+  cancel-in-progress: false
 
 jobs:
   dispatch:

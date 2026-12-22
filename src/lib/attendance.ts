@@ -1,5 +1,5 @@
 // Attendance → on-duty assistant count per pool (S1_INDEPENDENT / AM / PM)
-import { AttendanceStatus, type SessionPool, type SlotCode } from "@/types/db-enums";
+import { AttendanceStatus, type SessionPool, type SlotCode } from "../types/db-enums";
 
 export const SLOT_TO_POOL: Record<SlotCode, SessionPool> = {
   S1: "S1_INDEPENDENT",  // Task-oriented, independent completion

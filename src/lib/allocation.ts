@@ -3,8 +3,8 @@
 // AM = S2 + S3 (2 slots each), PM = S4 + S5 (2 slots each)
 
 // Type-only imports — allocation.ts avoids importing @prisma/client runtime values for easier unit testing
-import { S1_SPECIALTY_TEAM, TEAM_ORDER, type S1Specialty } from "@/types/db-enums";
-import type { TeamCode, SessionPool, WardCluster, SlotCode } from "@/types/db-enums";
+import { S1_SPECIALTY_TEAM, TEAM_ORDER, type S1Specialty } from "../types/db-enums";
+import type { TeamCode, SessionPool, WardCluster, SlotCode } from "../types/db-enums";
 
 export const TEAM_WEIGHTS: Record<TeamCode, number> = {
   MEDICAL: 0,

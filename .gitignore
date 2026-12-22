@@ -2,5 +2,7 @@ node_modules
 .next
 .next-prod
 out
+functions/lib
+functions/node_modules
 .env
 .DS_Store

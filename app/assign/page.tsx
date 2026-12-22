@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { S1_SPECIALTY_OPTIONS, TEAM_LABEL, TEAM_ORDER, type TeamCode } from "@/types/db-enums";
 import { S1_MAX_POINTS, type TeamPoolQuota } from "@/lib/allocation";
-import { getTodayInHongKong } from "@/lib/date";
+import { getTodayInHongKong, isBeforeS1BatchCutoff } from "@/lib/date";
 import {
   assignFirebaseS1Task,
   assignFirebaseS1Tasks,
@@ -134,6 +134,7 @@ interface TaskRow {
   assistantName: string | null;
   assistantTeam: string | null;
   isPending: boolean;
+  createdAt: number;
 }
 
 interface S1AssignmentPoolRow {
@@ -226,6 +227,9 @@ function AssignPageContent() {
   const isS1 = mode === "S1";
   const batchIsOpen = dateStr < today || (dateStr === today && hongKongTime >= "08:55");
   const pendingCount = tasks.filter((t) => t.isPending).length;
+  const autoBatchCount = tasks.filter((task) =>
+    task.isPending && isBeforeS1BatchCutoff(task.createdAt, dateStr)
+  ).length;
   const selectedTasks = tasks.filter((task) => task.isPending && selectedTaskIds.includes(task.id));
   const selectedPoints = selectedTasks.reduce((total, task) => total + task.score, 0);
   const bulkAssistant = s1AssignmentPool.find((assistant) => assistant.id === bulkAssistantId);
@@ -350,8 +354,13 @@ function AssignPageContent() {
   const handleBatchDispatch = () => {
     if (!batchIsOpen) return;
     startTransition(async () => {
+      try {
+        setTaskError("");
         await dispatchFirebaseS1Tasks(dateStr);
-      refreshS1();
+        await refreshS1Data();
+      } catch (error) {
+        setTaskError(error instanceof Error ? error.message : "Auto batch failed");
+      }
     });
   };
 
@@ -564,11 +573,11 @@ function AssignPageContent() {
               )}
               <button
                 onClick={handleBatchDispatch}
-                disabled={pending || pendingCount === 0 || !batchIsOpen}
+                disabled={pending || autoBatchCount === 0 || !batchIsOpen}
                 className="btn btn-secondary"
                 title="Run the automatic S1 batch using specialty, location, and point balancing"
               >
-                Run Auto Batch ({pendingCount})
+                Retry Auto Batch ({autoBatchCount})
               </button>
               <button
                 onClick={handleAddTask}
@@ -584,7 +593,7 @@ function AssignPageContent() {
             <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
               <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
                 <h2 className="text-lg font-semibold">S1 Tasks · {dateStr}</h2>
-                <span className="text-sm font-medium text-teal-700">Tasks will be distributed at 8:55am</span>
+                <span className="text-sm font-medium text-teal-700">Tasks submitted before 8:55am HKT enter the auto batch. Later tasks need Direct Assign.</span>
                 <button
                   type="button"
                   onClick={() => {

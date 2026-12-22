@@ -12,6 +12,15 @@ export function getTodayInHongKong(): string {
   return `${year}-${month}-${day}`;
 }
 
+/** Convert a Hong Kong local date/time to a UTC timestamp. */
+export function getHongKongTimestamp(date: string, time: string): number {
+  return Date.parse(`${date}T${time}:00+08:00`);
+}
+
+export function isBeforeS1BatchCutoff(createdAt: number, date: string): boolean {
+  return createdAt < getHongKongTimestamp(date, "08:55");
+}
+
 /** Format an ISO date for display while keeping YYYY-MM-DD for data keys. */
 export function formatDateDDMMYY(date: string): string {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);

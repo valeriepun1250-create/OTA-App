@@ -16,6 +16,7 @@ import { ensureAnonymousAuth, firebaseDb } from "./firebase";
 import { dispatchTasksByLocation, computeScore, type PendingTask } from "./allocation";
 import { isAvailableForSlot, SLOT_TO_POOL } from "./attendance";
 import { AttendanceStatus, Role, S1_SPECIALTY_OPTIONS, type S1Specialty } from "@/types/db-enums";
+import { isBeforeS1BatchCutoff } from "./date";
 
 const sevenDays = 7 * 24 * 60 * 60 * 1000;
 const RELIEVING_ASSISTANT_NAME = "medical relieving";
@@ -206,12 +207,15 @@ export async function assignFirebaseS1Tasks(date: string, assignmentIds: string[
 
 export async function dispatchFirebaseS1Tasks(date: string) {
   const [tasks, pool] = await Promise.all([getFirebaseS1Tasks(date), getFirebaseS1Pool(date)]);
-  const pending: PendingTask[] = tasks.filter((task) => task.isPending).map((task) => ({
+  const pending: PendingTask[] = tasks.filter((task) => task.isPending && isBeforeS1BatchCutoff(task.createdAt, date)).map((task) => ({
     id: task.id,
     ward: task.ward,
     score: task.score,
     specialty: task.specialty as S1Specialty | null,
   }));
+  if (pending.length > 0 && pool.length === 0) {
+    throw new Error(`S1 ${date}: ${pending.length} eligible tasks but no assistants are on duty`);
+  }
   const plan = dispatchTasksByLocation(
     pending,
     pool.map((member) => ({
@@ -224,13 +228,9 @@ export async function dispatchFirebaseS1Tasks(date: string) {
   );
   let dispatched = 0;
   for (const item of plan) {
-    try {
-      if (await claimAssignment(date, item.taskId, item.assistantId)) dispatched++;
-    } catch {
-      // A concurrent therapist may have claimed this task; leave it assigned.
-    }
+    if (await claimAssignment(date, item.taskId, item.assistantId)) dispatched++;
   }
-  return { dispatched };
+  return { dispatched, eligible: pending.length, availableAssistants: pool.length };
 }
 
 export async function deleteFirebaseS1Task(date: string, assignmentId: string) {
