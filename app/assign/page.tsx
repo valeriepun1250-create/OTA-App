@@ -9,7 +9,6 @@ import { getTodayInHongKong, isBeforeS1BatchCutoff } from "@/lib/date";
 import {
   assignFirebaseS1Task,
   assignFirebaseS1Tasks,
-  cleanupFirebaseS1Tasks,
   createFirebaseS1Task,
   deleteFirebaseS1Task,
   dispatchFirebaseS1Tasks,
@@ -186,6 +185,9 @@ function AssignPageContent() {
   }, []);
 
   const [tasks, setTasks] = useState<TaskRow[]>([]);
+  const s1RequestIdRef = useRef(0);
+  const selectedDateRef = useRef(dateStr);
+  selectedDateRef.current = dateStr;
   const [s1AssignmentPool, setS1AssignmentPool] = useState<S1AssignmentPoolRow[]>([]);
   const [assistantLeaveStatus, setAssistantLeaveStatus] = useState<string[]>(() =>
     assistantLeaveLabels(getCachedFirebaseAttendancePage(dateStr)?.assistants ?? [])
@@ -266,17 +268,19 @@ function AssignPageContent() {
 
   const refreshS1 = () => {
     startTransition(async () => {
-      await cleanupFirebaseS1Tasks();
       await refreshS1Data();
     });
   };
 
   // All therapists share the same Firebase task pool.
   const refreshS1Data = async () => {
+    const requestedDate = dateStr;
+    const requestId = ++s1RequestIdRef.current;
     const [list, pool] = await Promise.all([
-      getFirebaseS1Tasks(dateStr),
-      getFirebaseS1Pool(dateStr),
+      getFirebaseS1Tasks(requestedDate),
+      getFirebaseS1Pool(requestedDate),
     ]);
+    if (selectedDateRef.current !== requestedDate || requestId !== s1RequestIdRef.current) return;
     setTasks(list);
     setSelectedTaskIds((current) => current.filter((id) => list.some((task) => task.id === id && task.isPending)));
     setS1AssignmentPool(pool as S1AssignmentPoolRow[]);
@@ -293,6 +297,8 @@ function AssignPageContent() {
 
   useEffect(() => {
     if (isS1) {
+      setTasks([]);
+      setS1AssignmentPool([]);
       refreshS1();
       return;
     }

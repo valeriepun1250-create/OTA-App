@@ -1,6 +1,6 @@
 "use client";
 
-import { get, onValue, ref, update, type Unsubscribe } from "firebase/database";
+import { get, onValue, ref, type Unsubscribe } from "firebase/database";
 import {
   claimAssignment,
   createAssignment,
@@ -18,7 +18,6 @@ import { isAvailableForSlot, SLOT_TO_POOL } from "./attendance";
 import { AttendanceStatus, Role, S1_SPECIALTY_OPTIONS, type S1Specialty } from "@/types/db-enums";
 import { isBeforeS1BatchCutoff } from "./date";
 
-const sevenDays = 7 * 24 * 60 * 60 * 1000;
 const RELIEVING_ASSISTANT_NAME = "medical relieving";
 
 function isRelievingAssistant(name: string) {
@@ -51,27 +50,6 @@ function isOnDuty(staff: FirebaseStaff, attendance: Record<string, { status: str
   const record = attendance[staff.id];
   const status = (record?.status ?? staff.defaultStatus) as AttendanceStatus;
   return isAvailableForSlot(status, record?.note ?? null, "S1");
-}
-
-export async function cleanupFirebaseS1Tasks() {
-  await ensureAnonymousAuth();
-  const dates = new Set<string>();
-  const snapshot = await get(ref(firebaseDb, "assignments"));
-  const all = snapshot.val() as Record<string, Record<string, FirebaseAssignment>> | null;
-  if (!all) return { deleted: 0 };
-  for (const [date, rows] of Object.entries(all)) {
-    for (const [id, row] of Object.entries(rows ?? {})) {
-      if (row.slot === "S1" && row.createdAt < Date.now() - sevenDays) {
-        dates.add(`${date}/${id}`);
-      }
-    }
-  }
-  if (dates.size > 0) {
-    const changes: Record<string, null> = {};
-    for (const key of dates) changes[`assignments/${key}`] = null;
-    await update(ref(firebaseDb), changes);
-  }
-  return { deleted: dates.size };
 }
 
 export async function getFirebaseS1Tasks(date: string) {

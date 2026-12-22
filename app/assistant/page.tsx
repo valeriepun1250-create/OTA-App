@@ -27,7 +27,8 @@ function AssistantSelectorContent() {
 }
 
 function AssistantSelectorList() {
-  const [dateStr, setDateStr] = useState(getTodayInHongKong());
+  const search = useSearchParams();
+  const [dateStr, setDateStr] = useState(search.get("date") ?? getTodayInHongKong());
   const [assistants, setAssistants] = useState<Awaited<ReturnType<typeof getFirebaseAssistantSelector>>>([]);
   const [error, setError] = useState("");
 

@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { AssignmentStatusToggle } from "@/components/AssignmentStatusToggle";
 import { TaskNoteField } from "@/components/TaskNoteField";
 import { TEAM_LABEL, type SlotCode, type TeamCode } from "@/types/db-enums";
@@ -39,15 +39,26 @@ function S1TaskCard({ task, date }: { task: S1Task; date: string }) {
 }
 
 export function AssistantDashboardClient({ assistantId }: { assistantId: string }) {
+  const router = useRouter();
   const search = useSearchParams();
   const dateStr = search.get("date") ?? getTodayInHongKong();
   const [data, setData] = useState<Awaited<ReturnType<typeof getFirebaseAssistantSchedule>> | null>(null);
   const [error, setError] = useState("");
   useEffect(() => {
-    const load = () => getFirebaseAssistantSchedule(assistantId, dateStr).then(setData).catch((reason) => setError(reason instanceof Error ? reason.message : "Firebase connection failed"));
+    let active = true;
+    setData(null);
+    setError("");
+    const load = () => getFirebaseAssistantSchedule(assistantId, dateStr)
+      .then((nextData) => { if (active) setData(nextData); })
+      .catch((reason) => { if (active) setError(reason instanceof Error ? reason.message : "Firebase connection failed"); });
     load();
-    const unsubscribe = listenToFirebaseAssistant(assistantId, dateStr, load, (reason) => setError(reason.message));
-    return unsubscribe;
+    const unsubscribe = listenToFirebaseAssistant(assistantId, dateStr, load, (reason) => {
+      if (active) setError(reason.message);
+    });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
   }, [assistantId, dateStr]);
   if (error) return <section className="panel border-rose-200 bg-rose-50 text-rose-700">{error}</section>;
   if (!data) return <section className="panel text-sm text-slate-500">Connecting to Firebase...</section>;
@@ -55,7 +66,27 @@ export function AssistantDashboardClient({ assistantId }: { assistantId: string 
   const activeS1Tasks = s1Tasks.filter((task) => task.status !== "DONE" && task.status !== "CANCELLED");
   const finishedS1Tasks = s1Tasks.filter((task) => task.status === "DONE" || task.status === "CANCELLED");
   return <main className="app-shell max-w-5xl">
-    <header className="page-hero page-hero-solid sticky top-3 z-10"><div className="flex flex-wrap items-start justify-between gap-3"><div><p className="badge bg-emerald-100 text-emerald-800">Personal Dashboard</p><h1 className="mt-3 text-2xl font-bold sm:text-3xl">{assistant.name}</h1><p className="muted mt-2 text-sm sm:text-base">{assistant.team ? TEAM_LABEL[assistant.team as TeamCode] : "—"} · {formatDateDDMMYY(dateStr)}</p></div><Link href="/assistant" className="btn btn-secondary">← Select Assistant</Link></div></header>
+    <header className="page-hero page-hero-solid sticky top-3 z-10">
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <p className="badge bg-emerald-100 text-emerald-800">Personal Dashboard</p>
+          <h1 className="mt-3 text-2xl font-bold sm:text-3xl">{assistant.name}</h1>
+          <p className="muted mt-2 text-sm sm:text-base">{assistant.team ? TEAM_LABEL[assistant.team as TeamCode] : "—"} · {formatDateDDMMYY(dateStr)}</p>
+        </div>
+        <div className="flex flex-wrap items-end gap-2">
+          <label className="block text-sm font-semibold">
+            <span className="mb-1 block">Date</span>
+            <input
+              type="date"
+              value={dateStr}
+              onChange={(event) => router.replace(`/assistant?assistantId=${assistantId}&date=${event.target.value}`)}
+              className="input-base w-auto"
+            />
+          </label>
+          <Link href={`/assistant?date=${dateStr}`} className="btn btn-secondary">← Select Assistant</Link>
+        </div>
+      </div>
+    </header>
     <section className="mb-6">
       <div className="mb-3 flex flex-wrap items-end justify-between gap-2">
         <h2 className="text-lg font-semibold"><span className="badge bg-amber-100 text-amber-800">S1</span><span className="ml-2">Independent Tasks</span></h2>
